@@ -8,6 +8,8 @@ A card wallet for friends who lend each other their credit cards. Cards stay enc
 
 Every push builds a fresh APK in GitHub Actions and attaches it to a release. On your phone: open the release, download `CardVault-….apk`, open it, and allow "Install unknown apps" for your browser when Android asks.
 
+**Updates:** the GitHub APK checks for new builds (on launch and every few hours) and offers **Download update** on the Vault tab. Installs from the Play Store update through Play instead. The website's download page is at [/download](https://cardvault-api-420358690991.asia-south1.run.app/download), and `releases/latest/download/CardVault.apk` always points at the newest APK. The privacy policy and terms are at [/legal/privacy.html](https://cardvault-api-420358690991.asia-south1.run.app/legal/privacy.html) and [/legal/terms.html](https://cardvault-api-420358690991.asia-south1.run.app/legal/terms.html).
+
 ## Use it in a browser (iPhone, desktop)
 
 **[cardvault-api-420358690991.asia-south1.run.app](https://cardvault-api-420358690991.asia-south1.run.app)**
@@ -77,10 +79,11 @@ The public APK stays signed with the standard React Native debug key, so testers
 ## How it works
 
 1. **Add a card.** The number, expiry and optional CVV are stored in the Android Keystore / iOS Keychain-backed secure store on that phone only. On Android, **Scan card** reads the number and expiry with the camera, on the phone (Google ML Kit, offline; each photo is deleted as soon as it's read), and **Tap card** reads them from a contactless card's chip over NFC, the way a terminal starts a payment, without charging anything or reading the card's history. The chip doesn't hold the CVV, so that's typed in. In Safari on iPhone, the number field offers Safari's own *Scan Credit Card*.
-2. **Share it.** The card is encrypted on your phone to your friend's public key (X25519 + XSalsa20-Poly1305, `tweetnacl`) and relayed once by the server, which can't read it.
+2. **Share it** with one or more friends, each on their own terms: a limit per payment (any amount, or none) and how long it lasts (7 days to a year, any number of days up to ten years, or until you stop it). The card is encrypted on your phone to each friend's public key (X25519 + XSalsa20-Poly1305, `tweetnacl`) and relayed once; the server keeps only the terms, and refuses OTP requests over the limit, after the end date, or once you **stop sharing**, which also removes the card from their phone on its next sync. A friend can give a card back the same way.
 3. **Friend pays.** They copy the details at checkout and tap *Ask for the OTP* with the amount and merchant. You get the request, type or paste the OTP your bank texted you, and it goes to them sealed, shown once.
 4. **Recorded only on success.** They report the result and you confirm the charge. Then the transaction is *confirmed*: +lent for you, −owed for them. If you disagree, it becomes *disputed*. If nobody shares an OTP within 3 minutes, it *expires* and nothing is recorded.
 5. **Settle up** by recording a repayment (UPI, cash…). The other person confirms it.
+6. **Split an expense** straight onto friends, without an OTP request: you paid and they owe their parts (equally, with or without you, or in different amounts), or a friend paid and you owe yours. It counts at once; the other person can dispute it from the ledger.
 
 **Friends** connect both ways, and live on the server so the app and the web version see the same list. Find someone already on CardVault by typing their name or email (suggestions appear as you type; strangers' emails are partly hidden), send a request and they accept it, or share your invite link (`…/invite/<code>`, valid 14 days). On Android with the app installed the link opens the app; otherwise it offers the APK download or the web version. Cards and OTP requests only go between accepted friends, and the server enforces that.
 

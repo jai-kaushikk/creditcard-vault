@@ -1,4 +1,5 @@
 import Constants from 'expo-constants';
+import { router } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { Avatar, Notice, Panel, Row, StatusBadge, Toggle } from '@/components/bits';
@@ -8,15 +9,18 @@ import { T } from '@/components/Text';
 import { googleConfigured, serverConfigured } from '@/lib/config';
 import { formatMoney } from '@/lib/money';
 import { enableSystemNotifications } from '@/lib/notify';
+import { daysLabel } from '@/lib/shareTerms';
 import { confirmAction, isWeb } from '@/lib/platform';
 import { useAuth } from '@/state/auth';
 import { useData } from '@/state/data';
 import { useSettings } from '@/state/settings';
+import { useUpdate } from '@/state/update';
 import { fonts } from '@/theme/tokens';
 
 const LOCK_STEPS = [0, 60, 300, 900];
-const LIMIT_STEPS = [200000, 500000, 1000000, 2500000];
-const DAY_STEPS = [1, 7, 14, 30];
+// 0 means no limit / no end date.
+const LIMIT_STEPS = [200000, 500000, 1000000, 2500000, 0];
+const DAY_STEPS = [7, 14, 30, 90, 365, 0];
 const next = <V,>(steps: V[], v: V) => steps[(steps.indexOf(v) + 1) % steps.length];
 const lockLabel = (s: number) => (s === 0 ? 'Immediately' : s < 120 ? '1 minute' : `${s / 60} minutes`);
 
@@ -33,6 +37,7 @@ export default function SettingsScreen() {
   const { settings, update, c } = useSettings();
   const { user, signOut } = useAuth();
   const data = useData();
+  const appUpdate = useUpdate();
   const [notifyState, setNotifyState] = useState<'unknown' | 'on' | 'blocked'>('unknown');
 
   const wipe = async () => {
@@ -94,8 +99,8 @@ export default function SettingsScreen() {
 
       <Group label="Sharing defaults">
         <Row title="Ask me for every OTP" subtitle="Can’t be turned off" right={<T variant="label" color="vault">Always on</T>} />
-        <Row title="Limit per payment" chevron right={<T variant="label" color="inkMuted">{formatMoney(settings.defaultLimitMinor)}</T>} onPress={() => update({ defaultLimitMinor: next(LIMIT_STEPS, settings.defaultLimitMinor) })} />
-        <Row last title="Access lasts" chevron right={<T variant="label" color="inkMuted">{settings.defaultShareDays} days</T>} onPress={() => update({ defaultShareDays: next(DAY_STEPS, settings.defaultShareDays) })} />
+        <Row title="Limit per payment" chevron right={<T variant="label" color="inkMuted">{settings.defaultLimitMinor ? formatMoney(settings.defaultLimitMinor) : 'No limit'}</T>} onPress={() => update({ defaultLimitMinor: next(LIMIT_STEPS, settings.defaultLimitMinor) })} />
+        <Row last title="Access lasts" chevron right={<T variant="label" color="inkMuted">{daysLabel(settings.defaultShareDays || null)}</T>} onPress={() => update({ defaultShareDays: next(DAY_STEPS, settings.defaultShareDays) })} />
       </Group>
 
       <Group label="Connection">
@@ -122,6 +127,19 @@ export default function SettingsScreen() {
         <Button block label="Sign out" onPress={signOut} />
         <Button block variant="danger" icon="trash" label={isWeb ? 'Delete everything in this browser' : 'Delete everything on this phone'} onPress={wipe} />
       </View>
+      {appUpdate.checks ? (
+        <Group label="App">
+          <Row
+            last
+            title={`Version ${Constants.expoConfig?.version ?? ''} (build ${appUpdate.current})`}
+            subtitle={appUpdate.available ? `Build ${appUpdate.available.build} is ready to download` : 'Up to date. CardVault checks for new builds on its own.'}
+            chevron={!!appUpdate.available}
+            onPress={appUpdate.available ? appUpdate.download : undefined}
+            right={appUpdate.available ? <T variant="label" color="vault">Update</T> : undefined}
+          />
+        </Group>
+      ) : null}
+      {isWeb ? <Button block variant="quiet" icon="download" label="Get the Android app" onPress={() => router.push('/download')} /> : null}
       <T variant="caption" color="inkMuted" style={{ textAlign: 'center' }}>
         CardVault {Constants.expoConfig?.version ?? ''} · cards are stored only on this device
       </T>

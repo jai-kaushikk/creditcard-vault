@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -131,6 +132,9 @@ func (s *server) requestOTP(r *http.Request) (int, any, error) {
 		return 0, nil, rules.Fail(404, "That card’s owner isn’t on CardVault.")
 	}
 	if err := s.requireFriend(r, me, *b.LenderID, "ask for OTPs from"); err != nil {
+		return 0, nil, err
+	}
+	if err := s.checkShare(r, lender, me, *b.CardRef, amt); err != nil {
 		return 0, nil, err
 	}
 	recent, err := s.Store.CountRecentRequests(r.Context(), *b.LenderID, s.Now().Add(-time.Hour))
@@ -346,4 +350,109 @@ func (s *server) inbox(r *http.Request) (int, any, error) {
 		list = append(list, out{ID: m.ID, From: m.From, Kind: m.Kind, TxnID: m.TxnID, Payload: m.Payload, SentAt: m.SentAt})
 	}
 	return 200, map[string]any{"messages": list}, nil
+}
+
+// addSplit records an expense straight onto friends, without an OTP request:
+// "I paid ₹3,000 for dinner; Rahul and Meera owe me ₹1,000 each", or "Rahul
+// paid; I owe him ₹500". It counts at once, and either side can dispute it.
+func (s *server) addSplit(r *http.Request) (int, any, error) {
+	type part struct {
+		UserID      *string      `json:"userId"`
+		AmountMinor *json.Number `json:"amountMinor"`
+	}
+	var b struct {
+		IdempotencyKey *string `json:"idempotencyKey"`
+		Description    *string `json:"description"`
+		Currency       *string `json:"currency"`
+		PaidBy         *string `json:"paidBy"`
+		Parts          []part  `json:"parts"`
+	}
+	if err := decode(r, &b); err != nil {
+		return 0, nil, err
+	}
+	if err := firstErr(id("idempotencyKey", b.IdempotencyKey), str("description", b.Description, 1, 80), currency(b.Currency), id("paidBy", b.PaidBy)); err != nil {
+		return 0, nil, err
+	}
+	if len(b.Parts) == 0 || len(b.Parts) > 20 {
+		return 0, nil, badRequest{"body/parts must list 1 to 20 people"}
+	}
+	me := userID(r)
+	payer := *b.PaidBy
+	if payer == "me" {
+		payer = me
+	}
+	type entry struct {
+		debtor string
+		amount int64
+	}
+	entries := make([]entry, 0, len(b.Parts))
+	seen := map[string]bool{}
+	for _, p := range b.Parts {
+		if err := id("parts/userId", p.UserID); err != nil {
+			return 0, nil, err
+		}
+		amt, err := amount(p.AmountMinor)
+		if err != nil {
+			return 0, nil, err
+		}
+		debtor := *p.UserID
+		if debtor == "me" {
+			debtor = me
+		}
+		if debtor == payer {
+			return 0, nil, badRequest{"body/parts can't include the person who paid"}
+		}
+		// You can put an expense on friends, or on yourself; never between two other people.
+		if payer != me && debtor != me {
+			return 0, nil, rules.Fail(400, "You can only add what you owe to a friend who paid.")
+		}
+		if seen[debtor] {
+			return 0, nil, badRequest{"body/parts lists someone twice"}
+		}
+		seen[debtor] = true
+		entries = append(entries, entry{debtor, amt})
+	}
+	other := func(e entry) string {
+		if e.debtor == me {
+			return payer
+		}
+		return e.debtor
+	}
+	for _, e := range entries {
+		if err := s.requireFriend(r, me, other(e), "split expenses with"); err != nil {
+			return 0, nil, err
+		}
+	}
+	description := strings.TrimSpace(*b.Description)
+	category := "split"
+	out := make([]rules.Txn, 0, len(entries))
+	for i, e := range entries {
+		key := fmt.Sprintf("%s:%d", *b.IdempotencyKey, i)
+		existing, err := s.Store.TxnByIdempotencyKey(r.Context(), key)
+		if err != nil {
+			return 0, nil, err
+		}
+		if existing != nil {
+			if existing.CreatedBy != me {
+				return 0, nil, rules.Fail(409, "Duplicate request.")
+			}
+			out = append(out, *existing)
+			continue
+		}
+		at := s.iso()
+		t := rules.Txn{
+			ID: newTxnID(), Kind: rules.Split, LenderID: payer, BorrowerID: e.debtor, AmountMinor: e.amount, Currency: *b.Currency,
+			Merchant: &description, Category: &category, CreatedBy: me, Status: rules.Confirmed, RequestedAt: at, ConfirmedAt: &at,
+			IdempotencyKey: key,
+		}
+		saved, err := s.Store.InsertTxn(r.Context(), t)
+		if err != nil {
+			return 0, nil, err
+		}
+		if err := s.Store.AddEvent(r.Context(), store.TxnEvent{TxnID: t.ID, Actor: me, Type: "split_added", At: at}); err != nil {
+			return 0, nil, err
+		}
+		out = append(out, saved)
+	}
+	return 201, map[string]any{"transactions": out}, nil
 }

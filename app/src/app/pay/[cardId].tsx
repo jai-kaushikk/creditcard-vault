@@ -16,6 +16,7 @@ import { useTheme } from '@/state/settings';
 import { useVault } from '@/state/vault';
 import { radius, type as typo } from '@/theme/tokens';
 import { usePreventCapture } from '@/lib/platform';
+import { limitLabel, untilLabel } from '@/lib/shareTerms';
 
 export default function PayWithFriendsCard() {
   usePreventCapture('pay');
@@ -45,7 +46,8 @@ export default function PayWithFriendsCard() {
   const txn = txnId ? data.txns.find((t) => t.id === txnId) : undefined;
   const otp = txnId ? data.otpFor(txnId) : undefined;
   const amountMinor = parseAmount(amount);
-  const overLimit = amountMinor !== null && amountMinor > card.sharedBy.limitMinor;
+  const limitMinor = card.sharedBy.limitMinor;
+  const overLimit = amountMinor !== null && limitMinor != null && amountMinor > limitMinor;
 
   const run = async (fn: () => Promise<void>) => {
     setError(null);
@@ -72,14 +74,14 @@ export default function PayWithFriendsCard() {
         <Button block size="sm" icon="copy" label={copied ? 'Copied — paste at checkout' : 'Copy card details'} onPress={copyDetails} />
         <View style={{ flexDirection: 'row', gap: 12 }}>
           <View style={{ flex: 1 }}>
-            <Field label="Amount (₹)" keyboardType="decimal-pad" value={amount} onChangeText={setAmount} error={overLimit ? `Over ${formatMoney(card.sharedBy.limitMinor)}` : null} />
+            <Field label="Amount (₹)" keyboardType="decimal-pad" value={amount} onChangeText={setAmount} error={overLimit && limitMinor != null ? `Over ${formatMoney(limitMinor)}` : null} />
           </View>
           <View style={{ flex: 1 }}>
             <Field label="Merchant" value={merchant} onChangeText={setMerchant} placeholder="Amazon" />
           </View>
         </View>
         <T variant="caption" color="inkMuted">
-          Up to {formatMoney(card.sharedBy.limitMinor)} a payment · access until {new Date(card.sharedBy.endsAt).toLocaleDateString([], { day: 'numeric', month: 'short' })}
+          {limitLabel(limitMinor)} a payment · {untilLabel(card.sharedBy.endsAt).toLowerCase()}
         </T>
         <Button
           variant="primary"

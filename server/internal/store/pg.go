@@ -217,6 +217,66 @@ func (p *Pg) LatestInviteFrom(ctx context.Context, userID string) (*Invite, erro
 		`select code, from_id, created_at, expires_at from invites where from_id = $1 order by expires_at desc limit 1`, userID))
 }
 
+const shareCols = `id, owner_id, friend_id, card_ref, limit_minor, expires_at, created_at, revoked_at`
+
+func scanShare(row pgx.Row) (*Share, error) {
+	var s Share
+	var created time.Time
+	var expires, revoked *time.Time
+	err := row.Scan(&s.ID, &s.OwnerID, &s.FriendID, &s.CardRef, &s.LimitMinor, &expires, &created, &revoked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.ExpiresAt, s.CreatedAt, s.RevokedAt = isoPtr(expires), rules.ISO(created), isoPtr(revoked)
+	return &s, nil
+}
+
+func (p *Pg) SaveShare(ctx context.Context, s Share) error {
+	_, err := p.Pool.Exec(ctx,
+		`insert into card_shares (`+shareCols+`) values ($1, $2, $3, $4, $5, $6, $7, $8)
+		 on conflict (id) do update set limit_minor = excluded.limit_minor, expires_at = excluded.expires_at, revoked_at = excluded.revoked_at`,
+		s.ID, s.OwnerID, s.FriendID, s.CardRef, s.LimitMinor, timePtr(s.ExpiresAt), rules.ParseISO(s.CreatedAt), timePtr(s.RevokedAt))
+	return err
+}
+
+func (p *Pg) ShareByID(ctx context.Context, id string) (*Share, error) {
+	return scanShare(p.Pool.QueryRow(ctx, `select `+shareCols+` from card_shares where id = $1`, id))
+}
+
+func (p *Pg) SharesOf(ctx context.Context, userID string) ([]Share, error) {
+	rows, err := p.Pool.Query(ctx,
+		`select `+shareCols+` from card_shares where owner_id = $1 or friend_id = $1 order by created_at desc limit 500`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Share{}
+	for rows.Next() {
+		s, err := scanShare(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *s)
+	}
+	return out, rows.Err()
+}
+
+func (p *Pg) LatestShare(ctx context.Context, ownerID, friendID, cardRef string) (*Share, error) {
+	return scanShare(p.Pool.QueryRow(ctx,
+		`select `+shareCols+` from card_shares where owner_id = $1 and friend_id = $2 and card_ref = $3 order by created_at desc limit 1`,
+		ownerID, friendID, cardRef))
+}
+
+func (p *Pg) RevokeSharesBetween(ctx context.Context, x, y string, at string) error {
+	_, err := p.Pool.Exec(ctx,
+		`update card_shares set revoked_at = $3 where revoked_at is null and ((owner_id = $1 and friend_id = $2) or (owner_id = $2 and friend_id = $1))`,
+		x, y, rules.ParseISO(at))
+	return err
+}
+
 const txnCols = `id, kind, lender_id, borrower_id, amount_minor, currency, merchant, category, card_ref, method,
   created_by, status, requested_at, otp_shared_at, borrower_result, lender_evidence, confirmed_at, idempotency_key`
 

@@ -3,6 +3,7 @@ import { Pressable, View } from 'react-native';
 import { Amount, Notice, Panel, SectionHeader } from '@/components/bits';
 import { Bell } from '@/components/Bell';
 import { Button } from '@/components/Button';
+import { UpdateBanner } from '@/components/UpdateBanner';
 import { CreditCardView } from '@/components/CreditCardView';
 import { Glass } from '@/components/Glass';
 import { Icon } from '@/components/Icon';
@@ -45,6 +46,8 @@ export default function VaultScreen() {
           <Bell />
         </View>
       </View>
+
+      <UpdateBanner />
 
       {todos.map((t) => {
         const f = data.friend(t.borrowerId);

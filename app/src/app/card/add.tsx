@@ -1,12 +1,12 @@
 import { router } from 'expo-router';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { Notice } from '@/components/bits';
 import { Button } from '@/components/Button';
 import { CardScanner, canScanCards } from '@/components/CardScanner';
 import { CardTapSheet, canTapCards } from '@/components/CardTapSheet';
 import { CreditCardView } from '@/components/CreditCardView';
-import { Field, Screen, Title, TopBar } from '@/components/layout';
+import { Field, Screen, Title, TopBar, type FieldInput } from '@/components/layout';
 import { T } from '@/components/Text';
 import { cardNumberInput, detectNetwork, digitsOnly, expiryInput, formatCardNumber, isExpired, luhnValid, maxDigits, normaliseExpiry } from '@/lib/cardNumber';
 import { useTheme } from '@/state/settings';
@@ -29,6 +29,26 @@ export default function AddCard() {
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reader, setReader] = useState<'camera' | 'nfc' | null>(null);
+  // Each field hands over to the next once it's complete.
+  const expiryRef = useRef<FieldInput>(null);
+  const cvvRef = useRef<FieldInput>(null);
+  const holderRef = useRef<FieldInput>(null);
+  const nicknameRef = useRef<FieldInput>(null);
+  const onNumber = (v: string) => {
+    const d = cardNumberInput(v);
+    setNumber(d);
+    if (d.length > number.length && d.length === maxDigits(detectNetwork(d)) && luhnValid(d)) expiryRef.current?.focus();
+  };
+  const onExpiry = (v: string) => {
+    const next = expiryInput(v, expiry);
+    setExpiry(next);
+    if (next.length === 5 && next.length > expiry.length && normaliseExpiry(next)) cvvRef.current?.focus();
+  };
+  const onCvv = (v: string) => {
+    const d = digitsOnly(v).slice(0, network === 'amex' ? 4 : 3);
+    setCvv(d);
+    if (d.length > cvv.length && d.length === (network === 'amex' ? 4 : 3)) holderRef.current?.focus();
+  };
   const [filledBy, setFilledBy] = useState<'camera' | 'nfc' | null>(null);
 
   const digits = digitsOnly(number);
@@ -55,6 +75,7 @@ export default function AddCard() {
     if (r.holder && !holder) setHolder(r.holder.replace(/\b(\w)(\w*)/g, (_m, a: string, b: string) => a + b.toLowerCase()));
     setFilledBy(by);
     setTouched(true);
+    if (r.number && r.expiry) setTimeout(() => cvvRef.current?.focus(), 300);
   };
 
   const save = async () => {
@@ -114,20 +135,23 @@ export default function AddCard() {
           autoComplete="cc-number"
           textContentType="creditCardNumber"
           value={formatCardNumber(number)}
-          onChangeText={(v) => setNumber(cardNumberInput(v))}
+          onChangeText={onNumber}
           maxLength={formatCardNumber('9'.repeat(maxDigits(network))).length}
+          returnKeyType="next"
+          submitBehavior="submit"
+          onSubmitEditing={() => expiryRef.current?.focus()}
           error={touched ? errors.number : null}
         />
         <View style={{ flexDirection: 'row', gap: 12 }}>
           <View style={{ flex: 1 }}>
-            <Field label="Valid thru" placeholder="MM/YY" keyboardType="number-pad" autoComplete="cc-exp" value={expiry} onChangeText={(v) => setExpiry((prev) => expiryInput(v, prev))} maxLength={5} error={touched ? errors.expiry : null} />
+            <Field ref={expiryRef} label="Valid thru" placeholder="MM/YY" keyboardType="number-pad" autoComplete="cc-exp" value={expiry} onChangeText={onExpiry} maxLength={5} returnKeyType="next" submitBehavior="submit" onSubmitEditing={() => cvvRef.current?.focus()} error={touched ? errors.expiry : null} />
           </View>
           <View style={{ flex: 1 }}>
-            <Field label="CVV (optional)" placeholder="•••" keyboardType="number-pad" autoComplete="cc-csc" secureTextEntry value={cvv} onChangeText={(v) => setCvv(digitsOnly(v).slice(0, network === 'amex' ? 4 : 3))} maxLength={network === 'amex' ? 4 : 3} error={touched ? errors.cvv : null} />
+            <Field ref={cvvRef} label="CVV (optional)" placeholder="•••" keyboardType="number-pad" autoComplete="cc-csc" secureTextEntry value={cvv} onChangeText={onCvv} maxLength={network === 'amex' ? 4 : 3} returnKeyType="next" submitBehavior="submit" onSubmitEditing={() => holderRef.current?.focus()} error={touched ? errors.cvv : null} />
           </View>
         </View>
-        <Field label="Name on card (optional)" autoComplete="cc-name" value={holder} onChangeText={setHolder} autoCapitalize="words" />
-        <Field label="Nickname" placeholder="HDFC Millennia" value={nickname} onChangeText={setNickname} />
+        <Field ref={holderRef} label="Name on card (optional)" autoComplete="cc-name" value={holder} onChangeText={setHolder} autoCapitalize="words" returnKeyType="next" submitBehavior="submit" onSubmitEditing={() => nicknameRef.current?.focus()} />
+        <Field ref={nicknameRef} label="Nickname" placeholder="HDFC Millennia" value={nickname} onChangeText={setNickname} returnKeyType="done" onSubmitEditing={save} />
         <View style={{ gap: 8 }}>
           <T variant="label" color="inkMuted">Card colour</T>
           <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', gap: 12 }}>

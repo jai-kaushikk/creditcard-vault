@@ -63,6 +63,7 @@ export default function FriendsScreen() {
         <Title>Friends</Title>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
           <Button variant="glass" size="sm" icon="plus" label="Add" onPress={() => router.push('/friend/add')} />
+          {data.friends.length ? <Button variant="glass" size="sm" icon="ledger" label="Expense" onPress={() => router.push('/split/new')} /> : null}
           <Bell />
         </View>
       </View>

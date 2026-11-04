@@ -46,7 +46,7 @@ func setup(t *testing.T) *harness {
 		if err := pg.Migrate(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := pg.Pool.Exec(context.Background(), `truncate relay_messages, transaction_events, transactions, invites, friendships, accounts`); err != nil {
+		if _, err := pg.Pool.Exec(context.Background(), `truncate relay_messages, transaction_events, transactions, card_shares, invites, friendships, accounts`); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(pg.Close)
@@ -433,4 +433,104 @@ func TestUnknownRoutes(t *testing.T) {
 	eq(t, "status", r.status, 404)
 	eq(t, "body", r.obj()["error"].(string), "Not found")
 	eq(t, "health", hs.do("GET", "/health", "", nil).obj()["ok"].(bool), true)
+}
+
+func TestSharesSetTermsAndCanBeStopped(t *testing.T) {
+	hs := setup(t)
+	a, b, c := hs.signIn("asha", "asha@x.com"), hs.signIn("bilal", "bilal@x.com"), hs.signIn("chen", "chen@x.com")
+	hs.befriend(a, b)
+	hs.befriend(a, c)
+	share := func(p *person, body map[string]any) resp { return p.call("POST", "/v1/shares", body) }
+	askCard := func(p *person, key string, amount int64) int {
+		return p.call("POST", "/v1/transactions", map[string]any{
+			"lenderId": a.id, "amountMinor": amount, "currency": "INR", "merchant": "Shop", "cardRef": "card-1", "idempotencyKey": key,
+		}).status
+	}
+
+	// One card, two friends, each with their own terms. The sealed card goes through the relay.
+	in2Days := rules.ISO(hs.clock.Add(48 * time.Hour))
+	eq(t, "share with bilal", share(a, map[string]any{"id": "shr_b", "friendId": b.id, "cardRef": "card-1", "limitMinor": 500000, "expiresAt": in2Days, "payload": sealedMsg}).status, 201)
+	eq(t, "share with chen", share(a, map[string]any{"id": "shr_c", "friendId": c.id, "cardRef": "card-1", "limitMinor": nil, "expiresAt": nil, "payload": sealedMsg}).status, 201)
+	eq(t, "bilal got the card", len(messages(b.call("GET", "/v1/mailbox", nil))), 1)
+	eq(t, "strangers can't be shared with", share(b, map[string]any{"id": "shr_x", "friendId": c.id, "cardRef": "z"}).status, 403)
+	eq(t, "past end date", share(a, map[string]any{"id": "shr_p", "friendId": b.id, "cardRef": "card-2", "expiresAt": rules.ISO(hs.clock.Add(-time.Hour))}).status, 400)
+	eq(t, "someone else's share id", share(c, map[string]any{"id": "shr_b", "friendId": a.id, "cardRef": "card-1"}).status, 409)
+
+	// Limits are per share; no limit means up to the server's cap.
+	eq(t, "within bilal's limit", askCard(b, "k1", 400000), 201)
+	eq(t, "over bilal's limit", askCard(b, "k2", 600000), 400)
+	eq(t, "chen has no limit", askCard(c, "k3", 50_00_000_00), 201)
+
+	// Raising the limit takes effect; both sides list the share.
+	eq(t, "update terms", share(a, map[string]any{"id": "shr_b", "friendId": b.id, "cardRef": "card-1", "limitMinor": 1000000, "expiresAt": in2Days}).status, 200)
+	eq(t, "new limit", askCard(b, "k4", 600000), 201)
+	eq(t, "bilal lists it", len(b.call("GET", "/v1/shares", nil).obj()["shares"].([]any)), 1)
+	eq(t, "asha lists both", len(a.call("GET", "/v1/shares", nil).obj()["shares"].([]any)), 2)
+
+	// The end date is enforced.
+	hs.tick(49 * time.Hour)
+	eq(t, "after the end date", askCard(b, "k5", 1000), 403)
+	listed := b.call("GET", "/v1/shares", nil).obj()["shares"].([]any)[0].(map[string]any)
+	eq(t, "shown inactive", listed["active"].(bool), false)
+
+	// Stopping a share ends it for good; the friend can give a card back too; strangers can't touch it.
+	eq(t, "outsider can't stop it", b.call("DELETE", "/v1/shares/shr_c", nil).status, 404)
+	eq(t, "chen gives it back", c.call("DELETE", "/v1/shares/shr_c", nil).status, 200)
+	eq(t, "chen can't use it now", askCard(c, "k6", 1000), 403)
+	eq(t, "a stopped share isn't revived", share(a, map[string]any{"id": "shr_c", "friendId": c.id, "cardRef": "card-1"}).status, 409)
+	eq(t, "a new share works", share(a, map[string]any{"id": "shr_c2", "friendId": c.id, "cardRef": "card-1"}).status, 201)
+	eq(t, "chen again", askCard(c, "k7", 1000), 201)
+
+	// Unfriending stops every share between the two.
+	eq(t, "unfriend", a.call("DELETE", "/v1/friends/"+c.id, nil).status, 200)
+	for _, raw := range a.call("GET", "/v1/shares", nil).obj()["shares"].([]any) {
+		sh := raw.(map[string]any)
+		if sh["friendId"] == c.id && sh["active"].(bool) {
+			t.Fatalf("share %v survived unfriending", sh["id"])
+		}
+	}
+
+	// A card shared before the registry (no share on record) still works as before.
+	hs.befriend(c, a)
+	eq(t, "legacy card", c.call("POST", "/v1/transactions", map[string]any{
+		"lenderId": a.id, "amountMinor": 1000, "currency": "INR", "merchant": "Shop", "cardRef": "old-card", "idempotencyKey": "k8",
+	}).status, 201)
+}
+
+func TestSplitsGoStraightOnFriends(t *testing.T) {
+	hs := setup(t)
+	a, b, c, d := hs.signIn("asha", "asha@x.com"), hs.signIn("bilal", "bilal@x.com"), hs.signIn("chen", "chen@x.com"), hs.signIn("dev", "dev@x.com")
+	hs.befriend(a, b)
+	hs.befriend(a, c)
+	split := func(p *person, body map[string]any) resp { return p.call("POST", "/v1/splits", body) }
+	dinner := map[string]any{"idempotencyKey": "s1", "description": " Dinner ", "currency": "INR", "paidBy": "me", "parts": []map[string]any{
+		{"userId": b.id, "amountMinor": 100000}, {"userId": c.id, "amountMinor": 120000},
+	}}
+
+	// Asha paid; Bilal and Chen owe her their parts, recorded at once.
+	r := split(a, dinner)
+	eq(t, "split", r.status, 201)
+	rows := r.obj()["transactions"].([]any)
+	eq(t, "one row each", len(rows), 2)
+	first := rows[0].(map[string]any)
+	eq(t, "kind", first["kind"].(string), "split")
+	eq(t, "status", first["status"].(string), "confirmed")
+	eq(t, "description", first["merchant"].(string), "Dinner")
+	eq(t, "lender", first["lenderId"].(string), a.id)
+	eq(t, "bilal sees it", b.call("GET", "/v1/transactions", nil).obj()["transactions"].([]any)[0].(map[string]any)["borrowerId"].(string), b.id)
+	eq(t, "retry is the same", split(a, dinner).obj()["transactions"].([]any)[0].(map[string]any)["id"].(string), first["id"].(string))
+
+	// Bilal paid for a cab; Asha owes him.
+	cab := split(a, map[string]any{"idempotencyKey": "s2", "description": "Cab", "currency": "INR", "paidBy": b.id, "parts": []map[string]any{{"userId": "me", "amountMinor": 25000}}})
+	eq(t, "owe a friend", cab.status, 201)
+	eq(t, "asha owes", cab.obj()["transactions"].([]any)[0].(map[string]any)["borrowerId"].(string), a.id)
+
+	// Never between two other people, never with strangers, never on the payer.
+	eq(t, "between others", split(a, map[string]any{"idempotencyKey": "s3", "description": "X", "currency": "INR", "paidBy": b.id, "parts": []map[string]any{{"userId": c.id, "amountMinor": 100}}}).status, 400)
+	eq(t, "stranger", split(a, map[string]any{"idempotencyKey": "s4", "description": "X", "currency": "INR", "paidBy": "me", "parts": []map[string]any{{"userId": d.id, "amountMinor": 100}}}).status, 403)
+	eq(t, "payer in parts", split(a, map[string]any{"idempotencyKey": "s5", "description": "X", "currency": "INR", "paidBy": "me", "parts": []map[string]any{{"userId": "me", "amountMinor": 100}}}).status, 400)
+	eq(t, "no parts", split(a, map[string]any{"idempotencyKey": "s6", "description": "X", "currency": "INR", "paidBy": "me", "parts": []map[string]any{}}).status, 400)
+
+	// The other person can dispute it, and then it no longer counts.
+	eq(t, "dispute", b.call("POST", "/v1/transactions/"+first["id"].(string)+"/dispute", map[string]string{"reason": "I didn't eat"}).obj()["status"].(string), "disputed")
 }

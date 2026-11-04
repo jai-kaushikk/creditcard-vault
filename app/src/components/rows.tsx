@@ -25,7 +25,17 @@ export function LedgerRow({ txn, me, friendName, onPress, last }: { txn: Txn; me
         ? `${friendName} paid you back`
         : `You paid ${friendName} back`
       : `${txn.merchant ?? 'Payment'} · ${friendName}`;
-  const sub = [when(txn.requestedAt), txn.kind === 'repayment' ? txn.method : txn.lenderId === me ? 'your card' : `${friendName}’s card`]
+  const how =
+    txn.kind === 'repayment'
+      ? txn.method
+      : txn.kind === 'split'
+        ? txn.lenderId === me
+          ? 'you paid · split'
+          : `${friendName} paid · split`
+        : txn.lenderId === me
+          ? 'your card'
+          : `${friendName}’s card`;
+  const sub = [when(txn.requestedAt), how]
     .filter(Boolean)
     .join(' · ');
   const body = (

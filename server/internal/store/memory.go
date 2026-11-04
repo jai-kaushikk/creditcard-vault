@@ -16,6 +16,7 @@ type Memory struct {
 	accounts    map[string]Account
 	friendships map[string]Friendship
 	invites     map[string]Invite
+	shares      map[string]Share
 	txns        map[string]rules.Txn
 	Events      []TxnEvent
 }
@@ -25,6 +26,7 @@ func NewMemory() *Memory {
 		accounts:    map[string]Account{},
 		friendships: map[string]Friendship{},
 		invites:     map[string]Invite{},
+		shares:      map[string]Share{},
 		txns:        map[string]rules.Txn{},
 	}
 }
@@ -178,6 +180,60 @@ func (m *Memory) LatestInviteFrom(_ context.Context, userID string) (*Invite, er
 		}
 	}
 	return best, nil
+}
+
+func (m *Memory) SaveShare(_ context.Context, s Share) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.shares[s.ID] = s
+	return nil
+}
+
+func (m *Memory) ShareByID(_ context.Context, id string) (*Share, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.shares[id]; ok {
+		return &s, nil
+	}
+	return nil, nil
+}
+
+func (m *Memory) SharesOf(_ context.Context, userID string) ([]Share, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []Share{}
+	for _, s := range m.shares {
+		if s.OwnerID == userID || s.FriendID == userID {
+			out = append(out, s)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
+	return out, nil
+}
+
+func (m *Memory) LatestShare(_ context.Context, ownerID, friendID, cardRef string) (*Share, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var best *Share
+	for _, s := range m.shares {
+		if s.OwnerID == ownerID && s.FriendID == friendID && s.CardRef == cardRef && (best == nil || s.CreatedAt > best.CreatedAt) {
+			s := s
+			best = &s
+		}
+	}
+	return best, nil
+}
+
+func (m *Memory) RevokeSharesBetween(_ context.Context, x, y string, at string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, s := range m.shares {
+		if s.RevokedAt == nil && ((s.OwnerID == x && s.FriendID == y) || (s.OwnerID == y && s.FriendID == x)) {
+			s.RevokedAt = &at
+			m.shares[id] = s
+		}
+	}
+	return nil
 }
 
 func (m *Memory) InsertTxn(_ context.Context, t rules.Txn) (rules.Txn, error) {

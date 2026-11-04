@@ -7,7 +7,7 @@ import { Screen, Title } from '@/components/layout';
 import { LedgerList, LedgerRow } from '@/components/rows';
 import { T } from '@/components/Text';
 import { counterparty } from '@/lib/ledger';
-import { confirmAction } from '@/lib/platform';
+import { confirmAction, notify } from '@/lib/platform';
 import { useData } from '@/state/data';
 import { fonts } from '@/theme/tokens';
 
@@ -61,6 +61,9 @@ export default function LedgerScreen() {
             <Button variant="primary" size="sm" block label={net > 0 ? 'Mark as paid' : 'Settle up'} onPress={() => router.push(`/settle/${friend.id}`)} />
           ) : null}
           {data.friends.some((f) => f.id === friend.id) ? (
+            <Button size="sm" block icon="plus" label={`Add an expense with ${nameOf(friend.id)}`} onPress={() => router.push({ pathname: '/split/new', params: { friend: friend.id } })} />
+          ) : null}
+          {data.friends.some((f) => f.id === friend.id) ? (
             <Button
               variant="quiet"
               size="sm"
@@ -104,7 +107,25 @@ export default function LedgerScreen() {
               onPress={
                 t.kind === 'card_payment' && t.lenderId === data.me && t.status === 'pending'
                   ? () => router.push(`/otp/${t.id}`)
-                  : undefined
+                  : t.kind === 'split' && t.status === 'confirmed'
+                    ? async () => {
+                        const mine = t.createdBy === data.me;
+                        const ok = await confirmAction(
+                          mine ? 'Cancel this expense?' : 'Dispute this expense?',
+                          mine
+                            ? `${t.merchant ?? 'It'} stops counting in both ledgers.`
+                            : `${nameOf(counterparty(t, data.me))} added ${t.merchant ?? 'this'}. Disputing it means it stops counting until you sort it out.`,
+                          mine ? 'Cancel expense' : 'Dispute',
+                          true,
+                        );
+                        if (!ok) return;
+                        try {
+                          await data.disputeTxn(t.id, mine ? 'Cancelled by the person who added it' : 'Disputed');
+                        } catch (e) {
+                          notify('Couldn’t change it', e instanceof Error ? e.message : 'Try again.');
+                        }
+                      }
+                    : undefined
               }
             />
           ))}

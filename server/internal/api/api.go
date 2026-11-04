@@ -30,6 +30,8 @@ type Deps struct {
 	WebDir string
 	// AndroidCertSHA256 lets invite links open the Android app directly (App Links).
 	AndroidCertSHA256 []string
+	// ReleasesURL is the GitHub API URL of the latest Android release, for update checks.
+	ReleasesURL string
 }
 
 const (
@@ -42,6 +44,7 @@ const (
 type server struct {
 	Deps
 	search *limiter
+	rel    *releases
 }
 
 type ctxKey struct{}
@@ -64,11 +67,15 @@ func New(d Deps) http.Handler {
 		d.Mailbox = store.NewMailbox(d.Now)
 	}
 	s := &server{Deps: d, search: newLimiter(30, time.Minute, d.Now)}
+	if d.ReleasesURL != "" {
+		s.rel = &releases{url: d.ReleasesURL, client: &http.Client{Timeout: 5 * time.Second}, now: d.Now}
+	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /health", s.json(func(*http.Request) (int, any, error) { return 200, map[string]bool{"ok": true}, nil }))
 	mux.HandleFunc("GET /.well-known/assetlinks.json", s.assetLinks)
 	mux.HandleFunc("GET /v1/invites/{code}", s.json(s.peekInvite))
+	mux.HandleFunc("GET /v1/app/latest", s.json(s.latestApp))
 	mux.HandleFunc("POST /v1/auth/google", s.json(s.signIn))
 
 	authed := func(pattern string, h handler) { mux.HandleFunc(pattern, s.json(s.auth(h))) }
@@ -90,6 +97,10 @@ func New(d Deps) http.Handler {
 	authed("POST /v1/transactions/{id}/dispute", s.dispute)
 	authed("POST /v1/repayments", s.repay)
 	authed("POST /v1/repayments/{id}/confirm", s.confirmRepayment)
+	authed("GET /v1/shares", s.listShares)
+	authed("POST /v1/shares", s.putShare)
+	authed("DELETE /v1/shares/{id}", s.stopShare)
+	authed("POST /v1/splits", s.addSplit)
 	authed("POST /v1/mailbox", s.send)
 	authed("GET /v1/mailbox", s.inbox)
 

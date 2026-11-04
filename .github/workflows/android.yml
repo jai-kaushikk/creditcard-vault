@@ -98,6 +98,9 @@ jobs:
           npm ci
           npx expo export --platform web
           cp -R dist/. ../server/web/
+          # Privacy policy and terms (the Play listing links to them).
+          mkdir -p ../server/web/legal
+          cp ../site/privacy.html ../site/terms.html ../site/style.css ../site/*.svg ../server/web/legal/
       - uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
@@ -200,7 +203,9 @@ jobs:
           Without them the app runs offline on one phone, with demo data to look around. See the README for setup.
           EOF
           )
-          gh release create "$TAG" "${{ steps.apk.outputs.path }}" \
+          # Also as CardVault.apk, so releases/latest/download/CardVault.apk is always the newest.
+          cp "${{ steps.apk.outputs.path }}" "$RUNNER_TEMP/CardVault.apk"
+          gh release create "$TAG" "${{ steps.apk.outputs.path }}" "$RUNNER_TEMP/CardVault.apk" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "CardVault ${{ steps.apk.outputs.version }} (build ${{ github.run_number }})" \

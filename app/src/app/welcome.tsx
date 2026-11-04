@@ -1,4 +1,4 @@
-import { Redirect } from 'expo-router';
+import { Redirect, router } from 'expo-router';
 import { useState } from 'react';
 import { Linking, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -9,6 +9,7 @@ import { CreditCardView } from '@/components/CreditCardView';
 import { Glass } from '@/components/Glass';
 import { T } from '@/components/Text';
 import { googleConfigured } from '@/lib/config';
+import { isWeb } from '@/lib/platform';
 import { useAuth } from '@/state/auth';
 import { useTheme } from '@/state/settings';
 
@@ -48,6 +49,7 @@ export default function Welcome() {
         {notice && !error ? <Notice tone="info" icon="lock" title={notice} /> : null}
         {error ? <Notice tone="bad" icon="alert" title="Couldn’t sign in" body={error} /> : null}
         <GoogleButton onError={setError} />
+        {isWeb ? <Button variant="quiet" block icon="download" label="Get the Android app" onPress={() => router.push('/download')} /> : null}
         {!googleConfigured ? (
           <Button variant="quiet" block label="Try it offline on this device" onPress={continueOffline} />
         ) : null}

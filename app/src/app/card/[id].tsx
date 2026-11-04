@@ -10,12 +10,13 @@ import { LedgerList, LedgerRow } from '@/components/rows';
 import { T } from '@/components/Text';
 import { formatCardNumber, NETWORK_LABEL } from '@/lib/cardNumber';
 import { counterparty } from '@/lib/ledger';
-import { formatMoney } from '@/lib/money';
 import { useData } from '@/state/data';
 import { useLock } from '@/state/lock';
 import { useVault } from '@/state/vault';
 import { fonts } from '@/theme/tokens';
 import { confirmAction, isWeb, notify, usePreventCapture } from '@/lib/platform';
+import { limitLabel, untilLabel } from '@/lib/shareTerms';
+import type { OutgoingShare } from '@/state/data';
 
 const REVEAL_MS = 30_000;
 
@@ -44,8 +45,8 @@ export default function CardDetail() {
     );
   }
 
-  const share = data.shares.find((s) => s.cardId === card.id);
-  const shareFriend = share ? data.friend(share.friendId) : undefined;
+  const shares = data.shares.filter((s) => s.cardId === card.id);
+  const sharedNames = shares.map((s) => data.friend(s.friendId)?.name.split(' ')[0]).filter(Boolean);
   const recent = data.txns.filter((t) => t.cardRef === card.cardRef).slice(0, 5);
 
   const toggleReveal = async () => {
@@ -57,11 +58,40 @@ export default function CardDetail() {
     await Clipboard.setStringAsync(`${formatCardNumber(card.number)}  ${card.expiry}`);
     notify('Copied', 'Card number and expiry are on the clipboard. Clear it after you paste.');
   };
-  const removeIt = async () => {
-    const ok = await confirmAction(`Remove ${card.nickname}?`, 'It’s deleted from this device. Anyone it was shared with keeps their copy until the share ends.', 'Remove', true);
+  const stop = async (s: OutgoingShare) => {
+    const name = data.friend(s.friendId)?.name.split(' ')[0] ?? 'them';
+    const ok = await confirmAction(`Stop sharing with ${name}?`, `${name} can’t ask for OTPs on ${card.nickname} any more, and the card is removed from their phone the next time it syncs.`, 'Stop sharing', true);
     if (!ok) return;
-    await removeCard(card.id);
-    router.back();
+    try {
+      await data.stopSharing(s.id);
+    } catch (e) {
+      notify('Couldn’t stop sharing', e instanceof Error ? e.message : 'Check your connection and try again.');
+    }
+  };
+  const removeIt = async () => {
+    const own = card.source === 'own';
+    const ok = await confirmAction(
+      own ? `Remove ${card.nickname}?` : `Give ${card.nickname} back?`,
+      own
+        ? shares.length
+          ? 'It’s deleted from this device, and sharing stops for everyone you shared it with.'
+          : 'It’s deleted from this device.'
+        : `It’s removed from this device and ${card.sharedBy?.name ?? 'the owner'} sees you gave it back.`,
+      own ? 'Remove' : 'Give back',
+      true,
+    );
+    if (!ok) return;
+    try {
+      if (own) {
+        for (const s of shares) await data.stopSharing(s.id);
+        await removeCard(card.id);
+      } else {
+        await data.giveBackCard(card);
+      }
+      router.back();
+    } catch (e) {
+      notify('Couldn’t remove it', e instanceof Error ? e.message : 'Check your connection and try again.');
+    }
   };
 
   return (
@@ -69,7 +99,7 @@ export default function CardDetail() {
       <TopBar back="Vault" right={<T variant="label" color="inkMuted">{NETWORK_LABEL[card.network]} · Credit</T>} />
       <T variant="title" accessibilityRole="header">{card.nickname}</T>
       <View style={{ alignItems: 'center' }}>
-        <CreditCardView {...card} revealed={revealed} tag={shareFriend ? `Shared with ${shareFriend.name.split(' ')[0]}` : null} />
+        <CreditCardView {...card} revealed={revealed} tag={sharedNames.length ? `Shared with ${sharedNames.length > 2 ? `${sharedNames.length} friends` : sharedNames.join(' & ')}` : null} />
       </View>
       <View style={{ flexDirection: 'row', gap: 8 }}>
         <Button style={{ flex: 1 }} block icon={revealed ? 'eyeOff' : 'eye'} label={revealed ? 'Hide' : 'Reveal'} onPress={toggleReveal} />
@@ -86,22 +116,30 @@ export default function CardDetail() {
       {card.source === 'own' ? (
         <>
           <T variant="headline" accessibilityRole="header" style={{ marginTop: 8 }}>Sharing</T>
-          {share && shareFriend ? (
-            <Panel style={{ gap: 12 }}>
-              <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center' }}>
-                <Avatar name={shareFriend.name} />
-                <View style={{ flex: 1 }}>
-                  <T variant="body" style={{ fontFamily: fonts.semibold }}>{shareFriend.name}</T>
-                  <T variant="label" color="inkMuted" style={{ fontFamily: fonts.regular }}>
-                    Until {new Date(share.endsAt).toLocaleDateString([], { day: 'numeric', month: 'short' })} · up to {formatMoney(share.limitMinor)} a payment
-                  </T>
-                </View>
-                <StatusBadge status="shared" />
-              </View>
-              <View style={{ flexDirection: 'row', gap: 8 }}>
-                <Button style={{ flex: 1 }} block size="sm" label="Edit sharing" onPress={() => router.push(`/share/${card.id}`)} />
-                <Button style={{ flex: 1 }} block size="sm" variant="danger" label="Stop sharing" onPress={() => data.stopSharing(share.id)} />
-              </View>
+          {shares.length ? (
+            <Panel style={{ gap: 14 }}>
+              {shares.map((sh) => {
+                const f = data.friend(sh.friendId);
+                return (
+                  <View key={sh.id} style={{ gap: 10 }}>
+                    <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center' }}>
+                      <Avatar name={f?.name ?? 'Friend'} photo={f?.photo} />
+                      <View style={{ flex: 1 }}>
+                        <T variant="body" style={{ fontFamily: fonts.semibold }}>{f?.name ?? 'A former friend'}</T>
+                        <T variant="label" color="inkMuted" style={{ fontFamily: fonts.regular }}>
+                          {untilLabel(sh.endsAt)} · {limitLabel(sh.limitMinor).toLowerCase()} a payment
+                        </T>
+                      </View>
+                      <StatusBadge status="shared" />
+                    </View>
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <Button style={{ flex: 1 }} block size="sm" label="Edit" onPress={() => router.push({ pathname: '/share/[cardId]', params: { cardId: card.id, friend: sh.friendId } })} />
+                      <Button style={{ flex: 1 }} block size="sm" variant="danger" label="Stop sharing" onPress={() => stop(sh)} />
+                    </View>
+                  </View>
+                );
+              })}
+              <Button variant="quiet" size="sm" icon="share" label="Share with more friends" onPress={() => router.push(`/share/${card.id}`)} />
             </Panel>
           ) : (
             <Panel style={{ gap: 12 }}>
@@ -112,7 +150,7 @@ export default function CardDetail() {
         </>
       ) : (
         <Panel style={{ gap: 12 }}>
-          <T variant="body">Shared by {card.sharedBy?.name} · up to {formatMoney(card.sharedBy?.limitMinor ?? 0)} a payment</T>
+          <T variant="body">Shared by {card.sharedBy?.name} · {limitLabel(card.sharedBy?.limitMinor).toLowerCase()} a payment · {untilLabel(card.sharedBy?.endsAt).toLowerCase()}</T>
           <Button variant="primary" size="sm" label="Pay with this card" onPress={() => router.push(`/pay/${card.id}`)} />
         </Panel>
       )}
@@ -128,7 +166,7 @@ export default function CardDetail() {
         </>
       ) : null}
 
-      <Button variant="quiet" block icon="trash" label="Remove card from this device" onPress={removeIt} />
+      <Button variant="quiet" block icon="trash" label={card.source === 'own' ? 'Remove card from this device' : 'Give this card back'} onPress={removeIt} />
     </Screen>
   );
 }

@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import type { ReactNode } from 'react';
+import type { ComponentRef, ReactNode, Ref } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, TextInput, View, type TextInputProps } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '@/state/settings';
@@ -63,12 +63,22 @@ export function Title({ children, sub }: { children: string; sub?: string }) {
   );
 }
 
-export function Field({ label, hint, mono, error, ...input }: TextInputProps & { label: string; hint?: string; mono?: boolean; error?: string | null }) {
+export type FieldInput = ComponentRef<typeof TextInput>;
+
+export function Field({
+  label,
+  hint,
+  mono,
+  error,
+  ref,
+  ...input
+}: TextInputProps & { label: string; hint?: string; mono?: boolean; error?: string | null; ref?: Ref<FieldInput> }) {
   const { c } = useTheme();
   return (
     <View style={{ gap: 6 }}>
       <T variant="label" color="inkMuted">{label}</T>
       <TextInput
+        ref={ref}
         accessibilityLabel={label}
         placeholderTextColor={c.inkMuted}
         {...input}

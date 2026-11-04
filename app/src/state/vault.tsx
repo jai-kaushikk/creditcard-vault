@@ -20,7 +20,8 @@ export type Card = {
   cardRef: string;
   source: 'own' | 'shared';
   /** For cards a friend shared with me. */
-  sharedBy?: { userId: string; name: string; shareId: string; limitMinor: number; endsAt: string };
+  /** limitMinor null: no limit per payment. endsAt null: until the owner stops sharing. */
+  sharedBy?: { userId: string; name: string; shareId: string; limitMinor: number | null; endsAt: string | null };
   demo?: boolean;
 };
 
@@ -91,7 +92,7 @@ export function VaultProvider({ children }: { children: ReactNode }) {
   }, [cards]);
 
   const value = useMemo(() => {
-    const live = cards.filter((c) => c.source === 'own' || !c.sharedBy || Date.parse(c.sharedBy.endsAt) > nowMs);
+    const live = cards.filter((c) => c.source === 'own' || !c.sharedBy?.endsAt || Date.parse(c.sharedBy.endsAt) > nowMs);
     return {
       ready,
       cards: live,

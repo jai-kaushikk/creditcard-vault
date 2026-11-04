@@ -1,15 +1,16 @@
 // The ledger is a list of transactions shared by two people. The server stores
 // these rows; balances are computed on the phone from them.
 
-export type TxnKind = 'card_payment' | 'repayment';
+/** split: an expense one friend added straight onto the other, without an OTP request. */
+export type TxnKind = 'card_payment' | 'repayment' | 'split';
 export type TxnStatus = 'pending' | 'confirmed' | 'expired' | 'disputed' | 'settled';
 
 export type Txn = {
   id: string;
   kind: TxnKind;
-  /** card_payment: the card owner. repayment: the person being paid back. */
+  /** card_payment: the card owner. split: who paid. repayment: the person being paid back. */
   lenderId: string;
-  /** card_payment: who paid with the card. repayment: who is paying back. */
+  /** card_payment: who paid with the card. split: who owes their part. repayment: who is paying back. */
   borrowerId: string;
   amountMinor: number;
   currency: string;
@@ -40,7 +41,7 @@ export function netWith(txns: Txn[], me: string, friend: string): number {
     const mine = t.lenderId === me && t.borrowerId === friend;
     const theirs = t.lenderId === friend && t.borrowerId === me;
     if (!mine && !theirs) continue;
-    const sign = t.kind === 'card_payment' ? 1 : -1;
+    const sign = t.kind === 'repayment' ? -1 : 1;
     net += (mine ? 1 : -1) * sign * t.amountMinor;
   }
   return net;

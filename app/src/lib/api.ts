@@ -53,6 +53,20 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export type Profile = { id: string; email: string | null; name: string | null; photo: string | null };
 export type FriendRow = Profile & { publicKey: string; state: 'friend' | 'incoming' | 'outgoing'; since: string };
+/** A card share's terms as the server keeps them (never the card itself). */
+export type ShareRow = {
+  id: string;
+  ownerId: string;
+  friendId: string;
+  cardRef: string;
+  limitMinor: number | null;
+  expiresAt: string | null;
+  createdAt: string;
+  revokedAt: string | null;
+  active: boolean;
+};
+export type LatestApp = { build: number; version: string; tag: string; apkUrl: string; pageUrl: string; publishedAt: string };
+export type SplitPart = { userId: string; amountMinor: number };
 export type InvitePeek = { name: string; photo: string | null; expiresAt: string };
 /** Someone on CardVault, from search. Strangers' emails come back masked ("ra•••@gmail.com"). */
 export type UserHit = { id: string; name: string | null; email: string | null; photo: string | null; state: FriendRow['state'] | 'none' };
@@ -96,6 +110,15 @@ export const api = {
   repay: (body: { counterpartyId: string; role: 'payer' | 'payee'; amountMinor: number; currency: string; method: string; idempotencyKey: string }) =>
     call<Txn>('POST', '/v1/repayments', body),
   confirmRepayment: (txnId: string) => call<Txn>('POST', `/v1/repayments/${txnId}/confirm`, {}),
+  shares: () => call<{ shares: ShareRow[] }>('GET', '/v1/shares'),
+  /** Starts or updates a share; the sealed card goes along when given. */
+  putShare: (body: { id: string; friendId: string; cardRef: string; limitMinor: number | null; expiresAt: string | null; payload?: Sealed }) =>
+    call<ShareRow>('POST', '/v1/shares', body),
+  stopShare: (id: string) => call<ShareRow>('DELETE', `/v1/shares/${encodeURIComponent(id)}`),
+  /** paidBy and each part's userId are 'me' or a friend's id. */
+  addSplit: (body: { idempotencyKey: string; description: string; currency: string; paidBy: string; parts: SplitPart[] }) =>
+    call<{ transactions: Txn[] }>('POST', '/v1/splits', body),
+  latestApp: () => call<LatestApp>('GET', '/v1/app/latest'),
   send: (to: string, kind: MailMessage['kind'], payload: Sealed) => call<{ id: string }>('POST', '/v1/mailbox', { to, kind, payload }),
   inbox: () => call<{ messages: MailMessage[] }>('GET', '/v1/mailbox'),
 };

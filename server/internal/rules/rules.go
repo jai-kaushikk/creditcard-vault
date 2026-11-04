@@ -10,6 +10,8 @@ import (
 const (
 	CardPayment = "card_payment"
 	Repayment   = "repayment"
+	// Split is an expense one friend adds straight onto the other, recorded at once (either can dispute it).
+	Split = "split"
 
 	Pending   = "pending"
 	Confirmed = "confirmed"
@@ -22,7 +24,7 @@ const (
 	OTPTTL = 3 * time.Minute
 	// A borrower's "it went through" stands if the lender hasn't objected in a day.
 	AutoConfirm                 = 24 * time.Hour
-	MaxAmountMinor              = 10_00_000_00 // ₹10,00,000
+	MaxAmountMinor              = 1_00_00_000_00 // ₹1,00,00,000 (a crore), a sanity cap per entry
 	MaxRequestsPerLenderPerHour = 6
 )
 

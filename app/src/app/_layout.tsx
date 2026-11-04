@@ -19,6 +19,7 @@ import { AuthProvider } from '@/state/auth';
 import { DataProvider } from '@/state/data';
 import { LockProvider, useLock } from '@/state/lock';
 import { SettingsProvider, useSettings } from '@/state/settings';
+import { UpdateProvider } from '@/state/update';
 import { VaultProvider } from '@/state/vault';
 
 export default function RootLayout() {
@@ -38,7 +39,9 @@ export default function RootLayout() {
           <LockProvider>
             <VaultProvider>
               <DataProvider>
-                <Shell />
+                <UpdateProvider>
+                  <Shell />
+                </UpdateProvider>
               </DataProvider>
             </VaultProvider>
           </LockProvider>

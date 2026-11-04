@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatMoney, parseAmount } from './money.ts';
+import { equalParts, formatMoney, parseAmount } from './money.ts';
 import { cardNumberInput, detectNetwork, expiryInput, formatCardNumber, luhnValid, normaliseExpiry } from './cardNumber.ts';
 import { parseBankSms } from './sms.ts';
 import { parseCardText } from './cardScan.ts';
@@ -101,4 +101,19 @@ test('card scan: reads number, expiry and name from OCR lines, fixing lookalike 
   assert.equal(parseCardText(['5241 9300', '5518 7724', 'O5/3O']).number, '5241930055187724');
   assert.equal(parseCardText(['5241 9300', '5518 7724', 'O5/3O']).expiry, '05/30');
   assert.deepEqual(parseCardText(['Customer care 1800 202 6161', 'www.hdfcbank.com']), { number: null, expiry: null, holder: null });
+});
+
+test('splits count like card payments: the payer is owed', () => {
+  const split = (lender: string, borrower: string, amountMinor: number, status: Txn['status'] = 'confirmed'): Txn => ({
+    id: `s${amountMinor}`, kind: 'split', lenderId: lender, borrowerId: borrower, amountMinor, currency: 'INR', status, requestedAt: '2026-11-04T10:00:00Z',
+  });
+  assert.equal(netWith([split('me', 'rahul', 100000), split('rahul', 'me', 25000)], 'me', 'rahul'), 75000);
+  assert.equal(netWith([split('me', 'rahul', 100000, 'disputed')], 'me', 'rahul'), 0);
+});
+
+test('equal splits add up to the total, to the paisa', () => {
+  assert.deepEqual(equalParts(300000, 3), [100000, 100000, 100000]);
+  assert.deepEqual(equalParts(100000, 3), [33334, 33333, 33333]);
+  assert.equal(equalParts(99999, 7).reduce((a, b) => a + b, 0), 99999);
+  assert.deepEqual(equalParts(500, 0), []);
 });

@@ -15,7 +15,9 @@ import { T } from './Text';
 export const canScanCards = CardOcr != null;
 
 const CARD_RATIO = 1.586; // ID-1 card: 85.6 × 54 mm
-const SLOW_HINT_MS = 15_000;
+const SLOW_HINT_MS = 12_000;
+/** After this long without a card, the camera turns off and offers to try again. */
+const SCAN_LIMIT_MS = 30_000;
 
 /**
  * Full-screen camera that reads a card's number and expiry on the phone.
@@ -30,6 +32,7 @@ export function CardScanner({ onResult, onClose }: { onResult: (r: ScanResult) =
   const [ready, setReady] = useState(false);
   const [torch, setTorch] = useState(false);
   const [hint, setHint] = useState('Hold your card flat inside the frame');
+  const [timedOut, setTimedOut] = useState(false);
   const done = useRef(onResult);
   useEffect(() => {
     done.current = onResult;
@@ -65,6 +68,10 @@ export function CardScanner({ onResult, onClose }: { onResult: (r: ScanResult) =
             done.current({ ...best });
           } else if (best.number) {
             setHint('Got the number. Hold still for the expiry date…');
+          } else if (Date.now() - started > SCAN_LIMIT_MS) {
+            stopped = true;
+            setReady(false);
+            setTimedOut(true);
           } else if (Date.now() - started > SLOW_HINT_MS) {
             setHint('Still looking. Try more light, or move the card a little closer.');
           }
@@ -90,7 +97,26 @@ export function CardScanner({ onResult, onClose }: { onResult: (r: ScanResult) =
   const frameH = frameW / CARD_RATIO;
 
   let body: React.ReactNode;
-  if (!permission) {
+  if (timedOut) {
+    body = (
+      <View style={{ gap: 14, paddingHorizontal: 24, alignItems: 'center' }}>
+        <Icon name="clock" size={36} color="#fff" />
+        <T variant="headline" style={{ color: '#fff', textAlign: 'center' }}>Couldn’t read the card</T>
+        <T variant="body" style={{ color: 'rgba(255,255,255,0.8)', textAlign: 'center' }}>
+          Try somewhere brighter, hold the card flat and fill the frame, or turn on the light. Shiny or embossed numbers are harder to read.
+        </T>
+        <Button
+          variant="primary"
+          label="Try again"
+          onPress={() => {
+            setHint('Hold your card flat inside the frame');
+            setTimedOut(false);
+          }}
+        />
+        <Button variant="quiet" label="Type it in instead" onPress={onClose} />
+      </View>
+    );
+  } else if (!permission) {
     body = <ActivityIndicator color="#fff" />;
   } else if (!permission.granted) {
     body = (
@@ -135,7 +161,7 @@ export function CardScanner({ onResult, onClose }: { onResult: (r: ScanResult) =
         <Pressable accessibilityRole="button" accessibilityLabel="Close scanner" onPress={onClose} hitSlop={10} style={round}>
           <Icon name="x" size={20} color="#fff" />
         </Pressable>
-        {permission?.granted ? (
+        {permission?.granted && !timedOut ? (
           <Pressable
             accessibilityRole="switch"
             accessibilityLabel="Light"

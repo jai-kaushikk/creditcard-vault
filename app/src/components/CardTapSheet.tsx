@@ -12,6 +12,9 @@ import { T } from './Text';
 /** Tap-to-add works on Android phones with NFC. */
 export const canTapCards = CardNfc != null && CardNfc.isSupported();
 
+/** Stop listening after this long without a card. */
+const TAP_LIMIT_MS = 30_000;
+
 type State = { kind: 'waiting' } | { kind: 'off' } | { kind: 'error'; message: string };
 
 /**
@@ -34,20 +37,30 @@ export function CardTapSheet({ onResult, onClose }: { onResult: (card: ChipCard)
     if (!CardNfc) return;
     const nfc = CardNfc;
     let live = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const t = setTimeout(() => {
       if (!nfc.isEnabled()) {
         setState({ kind: 'off' });
         return;
       }
       setState({ kind: 'waiting' });
+      timer = setTimeout(() => {
+        if (!live) return;
+        live = false;
+        nfc.cancel().catch(() => {});
+        setState({ kind: 'error', message: 'No card in 30 seconds. Hold it flat against the back of the phone, near the camera, and keep it still.' });
+      }, TAP_LIMIT_MS);
       nfc.readCard().then(
         (card) => {
           if (!live) return;
+          live = false;
+          if (timer) clearTimeout(timer);
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
           done.current(card);
         },
         (e: { code?: string; message?: string }) => {
           if (!live || e.code === 'ERR_CANCELLED') return;
+          if (timer) clearTimeout(timer);
           setState(e.code === 'ERR_NFC_OFF' ? { kind: 'off' } : { kind: 'error', message: e.message ?? 'Couldn’t read that card.' });
         },
       );
@@ -55,6 +68,7 @@ export function CardTapSheet({ onResult, onClose }: { onResult: (card: ChipCard)
     return () => {
       live = false;
       clearTimeout(t);
+      if (timer) clearTimeout(timer);
       nfc.cancel().catch(() => {});
     };
   }, [attempt]);

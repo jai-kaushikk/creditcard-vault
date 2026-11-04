@@ -88,6 +88,7 @@ func run(log *slog.Logger) error {
 		Handler: api.New(api.Deps{
 			Store: st, Mailbox: relay, VerifyGoogle: auth.GoogleVerifier(clientID), Secret: secret,
 			Logger: log, WebDir: env("WEB_DIR", "web"), AndroidCertSHA256: certs,
+			ReleasesURL: env("RELEASES_URL", "https://api.github.com/repos/jai-kaushikk/creditcard-vault/releases/latest"),
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

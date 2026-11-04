@@ -2,11 +2,13 @@ package api
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jai-kaushikk/creditcard-vault/server/internal/auth"
 	"github.com/jai-kaushikk/creditcard-vault/server/internal/store"
@@ -70,4 +72,37 @@ func TestServesTheWebAppNextToTheAPI(t *testing.T) {
 	links := get("/.well-known/assetlinks.json")
 	eq(t, "links type", strings.HasPrefix(links.Header().Get("Content-Type"), "application/json"), true)
 	eq(t, "links body", strings.Contains(links.Body.String(), `"package_name":"app.cardvault","sha256_cert_fingerprints":["AA:BB"]`), true)
+}
+
+func TestLatestAppReleaseIsCachedAndSurvivesGitHubOutages(t *testing.T) {
+	calls, up := 0, true
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		if !up {
+			w.WriteHeader(502)
+			return
+		}
+		_, _ = w.Write([]byte(`{"tag_name":"apk-0.1.0-build16","html_url":"https://github.com/x/releases/tag/apk-0.1.0-build16","published_at":"2026-11-04T10:00:00Z",
+			"assets":[{"name":"CardVault-0.1.0-build16.apk","browser_download_url":"https://dl/versioned.apk"},{"name":"CardVault.apk","browser_download_url":"https://dl/CardVault.apk"}]}`))
+	}))
+	defer gh.Close()
+	clock := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
+	h := New(Deps{Store: store.NewMemory(), Secret: secret, ReleasesURL: gh.URL, Now: func() time.Time { return clock },
+		VerifyGoogle: func(context.Context, string) (auth.GoogleIdentity, error) { panic("unused") }})
+	get := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/app/latest", nil))
+		return rec
+	}
+	first := get()
+	eq(t, "status", first.Code, 200)
+	for _, want := range []string{`"build":16`, `"version":"0.1.0"`, `"apkUrl":"https://dl/CardVault.apk"`} {
+		eq(t, want, strings.Contains(first.Body.String(), want), true)
+	}
+	get()
+	eq(t, "cached", calls, 1)
+	up = false
+	clock = clock.Add(11 * time.Minute)
+	eq(t, "stale copy while GitHub is down", get().Code, 200)
+	eq(t, "it did try again", calls, 2)
 }

@@ -41,6 +41,16 @@ type Invite struct {
 	Code, FromID, CreatedAt, ExpiresAt string
 }
 
+// Share records that the owner lets a friend pay with one card, and on what terms.
+// The card itself never reaches the server; it travels sealed through the relay.
+type Share struct {
+	ID, OwnerID, FriendID, CardRef string
+	LimitMinor                     *int64  // nil: no limit of its own
+	ExpiresAt                      *string // nil: until the owner stops it
+	CreatedAt                      string
+	RevokedAt                      *string
+}
+
 type TxnEvent struct {
 	TxnID, Actor, Type, At string
 	Meta                   map[string]any
@@ -68,6 +78,14 @@ type Store interface {
 	AddInvite(ctx context.Context, i Invite) error
 	InviteByCode(ctx context.Context, code string) (*Invite, error)
 	LatestInviteFrom(ctx context.Context, userID string) (*Invite, error)
+	SaveShare(ctx context.Context, s Share) error
+	ShareByID(ctx context.Context, id string) (*Share, error)
+	// SharesOf lists shares the user owns or was given, newest first.
+	SharesOf(ctx context.Context, userID string) ([]Share, error)
+	// LatestShare is the newest share of this card from owner to friend, stopped or not.
+	LatestShare(ctx context.Context, ownerID, friendID, cardRef string) (*Share, error)
+	// RevokeSharesBetween stops every share between two people, in both directions.
+	RevokeSharesBetween(ctx context.Context, x, y string, at string) error
 	InsertTxn(ctx context.Context, t rules.Txn) (rules.Txn, error)
 	TxnByID(ctx context.Context, id string) (*rules.Txn, error)
 	TxnByIdempotencyKey(ctx context.Context, key string) (*rules.Txn, error)

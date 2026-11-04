@@ -215,6 +215,10 @@ func (s *server) removeFriend(r *http.Request) (int, any, error) {
 	if err := s.Store.DeleteFriendship(r.Context(), userID(r), r.PathValue("id")); err != nil {
 		return 0, nil, err
 	}
+	// Unfriending ends every card share between the two, both ways.
+	if err := s.Store.RevokeSharesBetween(r.Context(), userID(r), r.PathValue("id"), s.iso()); err != nil {
+		return 0, nil, err
+	}
 	return 200, map[string]bool{"ok": true}, nil
 }
 

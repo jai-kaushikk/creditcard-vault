@@ -31,3 +31,10 @@ export function parseAmount(text: string): number | null {
   if (!Number.isFinite(value) || value <= 0) return null;
   return Math.round(value * 100);
 }
+
+/** Splits a total into n parts that add up exactly; the first few get the leftover paise. */
+export function equalParts(totalMinor: number, n: number): number[] {
+  if (n <= 0) return [];
+  const base = Math.floor(totalMinor / n);
+  return Array.from({ length: n }, (_, i) => base + (i < totalMinor - base * n ? 1 : 0));
+}

@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
-import { api, type FriendRow, type MailMessage, type UserHit } from '@/lib/api';
+import { ApiError, api, type FriendRow, type MailMessage, type SplitPart, type UserHit } from '@/lib/api';
 import { config, serverConfigured } from '@/lib/config';
 import { open, randomId, seal } from '@/lib/crypto';
 import { effectiveStatus, netWith, OTP_TTL_MS, totals, type Txn } from '@/lib/ledger';
@@ -22,19 +22,25 @@ export type OutgoingShare = {
   friendId: string;
   /** Kept so the share can still be stopped after unfriending. */
   friendPublicKey?: string;
-  limitMinor: number;
-  endsAt: string;
+  /** null: no limit per payment. */
+  limitMinor: number | null;
+  /** null: until I stop it. */
+  endsAt: string | null;
   includeCvv: boolean;
   createdAt: string;
   active: boolean;
+  /** The server has the share's terms (and enforces them). */
+  registered?: boolean;
 };
+/** days null: no end date. limitMinor null: no limit per payment. */
+export type ShareTerms = { limitMinor: number | null; days: number | null; includeCvv: boolean };
 
 type CardSharePayload = {
   shareId: string;
   fromName: string;
   card: Pick<Card, 'nickname' | 'network' | 'number' | 'expiry' | 'cvv' | 'holder' | 'face' | 'cardRef'>;
-  limitMinor: number;
-  endsAt: string;
+  limitMinor: number | null;
+  endsAt: string | null;
 };
 
 /** Something that might deserve a notification; `key` makes each one fire once. */
@@ -81,8 +87,15 @@ type Ctx = {
   removeFriend: (id: string) => Promise<void>;
   inviteLink: () => Promise<string>;
   acceptInvite: (code: string) => Promise<Friend>;
-  shareCard: (card: Card, friend: Friend, terms: { limitMinor: number; days: number; includeCvv: boolean }) => Promise<void>;
+  /** Shares one card with one or more friends; sharing again with someone updates their terms. */
+  shareCard: (card: Card, friends: Friend[], terms: ShareTerms) => Promise<void>;
   stopSharing: (shareId: string) => Promise<void>;
+  /** Removes a card someone shared with me, and tells them. */
+  giveBackCard: (card: Card) => Promise<void>;
+  /** An expense added straight onto friends: I paid and they owe their parts, or a friend paid and I owe mine. */
+  addSplit: (split: { description: string; paidBy: string; parts: SplitPart[] }) => Promise<Txn[]>;
+  /** Either side can dispute a recorded entry (for a split: the one who added it cancels it this way). */
+  disputeTxn: (txnId: string, reason: string) => Promise<void>;
   requestOtp: (card: Card, amountMinor: number, merchant: string) => Promise<Txn>;
   shareOtp: (txnId: string, otp: string) => Promise<void>;
   declineOtp: (txnId: string) => Promise<void>;
@@ -128,6 +141,12 @@ function candidatesFrom(txns: Txn[], rows: FriendRow[], me: string, name: (id: s
           : { key: `ok:${t.id}`, title: `You owe ${who} ${amount}`, body: `Payment at ${t.merchant ?? 'a shop'} recorded in both ledgers.`, href: '/ledger' });
       }
       if (t.status === 'disputed') out.push({ key: `dispute:${t.id}`, title: `Payment of ${amount} disputed`, body: `You and ${who} disagree about it. It isn’t counted until it’s sorted out.`, href: '/ledger' });
+    } else if (t.kind === 'split') {
+      if (t.createdBy && t.createdBy !== me && t.status === 'confirmed') {
+        out.push(t.borrowerId === me
+          ? { key: `split:${t.id}`, title: `${who} added ${amount} for ${t.merchant ?? 'an expense'}`, body: 'That’s your part. If it’s wrong, dispute it in the ledger.', href: '/ledger' }
+          : { key: `split:${t.id}`, title: `${who} owes you ${amount}`, body: `They added ${t.merchant ?? 'an expense'} you paid for.`, href: '/ledger' });
+      }
     } else if (t.createdBy && t.createdBy !== me) {
       if (t.status === 'pending') out.push({ key: `repay:${t.id}`, title: `${who} recorded a ${amount} repayment`, body: 'Confirm it in your ledger once you see it.', href: '/ledger' });
     } else if (t.status === 'confirmed') {
@@ -265,6 +284,33 @@ export function DataProvider({ children }: { children: ReactNode }) {
         await saveShares(shares.map((s) => (orphaned.includes(s) ? { ...s, active: false } : s)));
       }
 
+      // Share terms live on the server: drop cards whose share ended, pick up new terms,
+      // learn when a friend gave one of my cards back, and register shares made before the registry.
+      const { shares: shareRows } = await api.shares();
+      const byId = new Map(shareRows.map((r) => [r.id, r]));
+      for (const c of vault.cards) {
+        const row = c.sharedBy ? byId.get(c.sharedBy.shareId) : undefined;
+        if (!c.sharedBy || !row || c.demo) continue;
+        if (!row.active) await vault.removeCard(c.id);
+        else if (row.limitMinor !== c.sharedBy.limitMinor || row.expiresAt !== c.sharedBy.endsAt) {
+          await vault.upsert({ ...c, sharedBy: { ...c.sharedBy, limitMinor: row.limitMinor, endsAt: row.expiresAt } });
+        }
+      }
+      let nextShares = shares;
+      for (const sh of shares) {
+        const row = byId.get(sh.id);
+        if (sh.active && row && !row.active) {
+          nextShares = nextShares.map((x) => (x.id === sh.id ? { ...x, active: false } : x));
+        } else if (sh.active && !row && !sh.registered && ids.has(sh.friendId)) {
+          const card = vault.cards.find((c) => c.id === sh.cardId);
+          if (!card) continue;
+          const ok = await api.putShare({ id: sh.id, friendId: sh.friendId, cardRef: card.cardRef, limitMinor: sh.limitMinor, expiresAt: sh.endsAt && Date.parse(sh.endsAt) > Date.now() ? sh.endsAt : null })
+            .then(() => true, () => false);
+          if (ok) nextShares = nextShares.map((x) => (x.id === sh.id ? { ...x, registered: true } : x));
+        }
+      }
+      if (nextShares !== shares) await saveShares(nextShares);
+
       const nameOf = (id: string) => accepted.find((f) => f.id === id)?.name ?? friend(id)?.name ?? 'A friend';
       publish(candidatesFrom(transactions, rows, me, nameOf));
 
@@ -288,7 +334,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
             createdAt: m.sentAt,
             sharedBy: { userId: m.from, name: body.fromName, shareId: body.shareId, limitMinor: body.limitMinor, endsAt: body.endsAt },
           });
-          arrived.push({ key: `share:${body.shareId}:${m.id}`, title: `${firstName(body.fromName)} shared ${body.card.nickname} with you`, body: `Up to ${formatMoney(body.limitMinor)} a payment. They approve each one with an OTP.`, href: `/card/shr_${body.shareId}` });
+          arrived.push({ key: `share:${body.shareId}:${m.id}`, title: `${firstName(body.fromName)} shared ${body.card.nickname} with you`, body: `${body.limitMinor == null ? 'No limit per payment' : `Up to ${formatMoney(body.limitMinor)} a payment`}. They approve each one with an OTP.`, href: `/card/shr_${body.shareId}` });
         } else if (m.kind === 'card_unshare') {
           const body = await open<{ shareId: string }>(m.payload);
           if (body) await vault.removeCard(`shr_${body.shareId}`);
@@ -372,47 +418,103 @@ export function DataProvider({ children }: { children: ReactNode }) {
     return { id: r.friend.id, name: displayName(r.friend), email: r.friend.email ?? '', photo: r.friend.photo, publicKey: '' };
   }, [needServer]);
 
-  const shareCard = useCallback<Ctx['shareCard']>(async (card, f, { limitMinor, days, includeCvv }) => {
-    const terms = { limitMinor, includeCvv, endsAt: new Date(Date.now() + days * 86_400_000).toISOString() };
-    const share: OutgoingShare = {
-      id: randomId('shr'),
-      cardId: card.id,
-      friendId: f.id,
-      friendPublicKey: f.publicKey || undefined,
-      ...terms,
-      createdAt: now(),
-      active: true,
-    };
-    if (online) {
-      const payload: CardSharePayload = {
-        shareId: share.id,
-        fromName: user?.name ?? 'A friend',
-        card: {
-          nickname: card.nickname,
-          network: card.network,
-          number: card.number,
-          expiry: card.expiry,
-          cvv: terms.includeCvv ? card.cvv : undefined,
-          holder: card.holder,
-          face: card.face,
-          cardRef: card.cardRef,
-        },
-        limitMinor: terms.limitMinor,
-        endsAt: terms.endsAt,
-      };
-      await api.send(f.id, 'card_share', seal(f.publicKey, payload));
+  const shareCard = useCallback<Ctx['shareCard']>(async (card, people, { limitMinor, days, includeCvv }) => {
+    const endsAt = days ? new Date(Date.now() + days * 86_400_000).toISOString() : null;
+    let next = shares;
+    try {
+      for (const f of people) {
+        // Sharing again with the same friend updates that share instead of sending a second copy.
+        const current = next.find((x) => x.active && x.cardId === card.id && x.friendId === f.id);
+        const share: OutgoingShare = {
+          id: current?.id ?? randomId('shr'),
+          cardId: card.id,
+          friendId: f.id,
+          friendPublicKey: f.publicKey || current?.friendPublicKey,
+          limitMinor,
+          endsAt,
+          includeCvv,
+          createdAt: current?.createdAt ?? now(),
+          active: true,
+        };
+        if (online) {
+          const payload: CardSharePayload = {
+            shareId: share.id,
+            fromName: user?.name ?? 'A friend',
+            card: {
+              nickname: card.nickname,
+              network: card.network,
+              number: card.number,
+              expiry: card.expiry,
+              cvv: includeCvv ? card.cvv : undefined,
+              holder: card.holder,
+              face: card.face,
+              cardRef: card.cardRef,
+            },
+            limitMinor,
+            endsAt,
+          };
+          await api.putShare({ id: share.id, friendId: f.id, cardRef: card.cardRef, limitMinor, expiresAt: endsAt, payload: seal(f.publicKey, payload) });
+          share.registered = true;
+        }
+        next = [...next.filter((x) => x.id !== share.id), share];
+      }
+    } finally {
+      await saveShares(next);
     }
-    await saveShares([...shares.filter((s) => !(s.cardId === card.id && s.friendId === f.id)), share]);
   }, [online, user, shares, saveShares]);
 
   const stopSharing = useCallback(async (shareId: string) => {
     const s = shares.find((x) => x.id === shareId);
     if (!s) return;
     if (online) {
-      await api.send(s.friendId, 'card_unshare', seal(s.friendPublicKey ?? (await publicKeyOf(s.friendId)), { shareId }));
+      // The server ends it for good (their phone drops the card on its next sync)...
+      await api.stopShare(shareId).catch((e: unknown) => {
+        if (!(e instanceof ApiError && e.status === 404)) throw e;
+      });
+      // ...and older versions of the app also get the direct message.
+      const key = s.friendPublicKey ?? (await publicKeyOf(s.friendId).catch(() => null));
+      if (key) await api.send(s.friendId, 'card_unshare', seal(key, { shareId })).catch(() => {});
     }
     await saveShares(shares.map((x) => (x.id === shareId ? { ...x, active: false } : x)));
   }, [online, shares, saveShares, publicKeyOf]);
+
+  const giveBackCard = useCallback(async (card: Card) => {
+    if (online && card.sharedBy && !card.demo) {
+      await api.stopShare(card.sharedBy.shareId).catch((e: unknown) => {
+        if (!(e instanceof ApiError && e.status === 404)) throw e;
+      });
+    }
+    await vault.removeCard(card.id);
+  }, [online, vault]);
+
+  const disputeTxn = useCallback(async (txnId: string, reason: string) => {
+    if (online) upsertTxn(await api.dispute(txnId, reason));
+    else patchTxn(txnId, { status: 'disputed' });
+  }, [online, upsertTxn, patchTxn]);
+
+  const addSplit = useCallback<Ctx['addSplit']>(async ({ description, paidBy, parts }) => {
+    if (online) {
+      const { transactions } = await api.addSplit({ idempotencyKey: randomId('idem'), description, currency: 'INR', paidBy, parts });
+      transactions.forEach(upsertTxn);
+      return transactions;
+    }
+    const payer = paidBy === 'me' ? me : paidBy;
+    const made: Txn[] = parts.map((p) => ({
+      id: randomId('txn'),
+      kind: 'split',
+      lenderId: payer,
+      borrowerId: p.userId === 'me' ? me : p.userId,
+      amountMinor: p.amountMinor,
+      currency: 'INR',
+      merchant: description,
+      createdBy: me,
+      status: 'confirmed',
+      requestedAt: now(),
+      confirmedAt: now(),
+    }));
+    made.forEach(upsertTxn);
+    return made;
+  }, [online, me, upsertTxn]);
 
   const removeFriend = useCallback(async (id: string) => {
     if (!online) {
@@ -428,7 +530,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   const requestOtp = useCallback<Ctx['requestOtp']>(async (card, amountMinor, merchant) => {
     if (!card.sharedBy) throw new Error('Only cards shared with you need an OTP from their owner.');
-    if (amountMinor > card.sharedBy.limitMinor) throw new Error('That’s above the limit for this card.');
+    if (card.sharedBy.limitMinor != null && amountMinor > card.sharedBy.limitMinor) throw new Error('That’s above the limit for this card.');
     if (online) {
       const t = await api.requestOtp({
         lenderId: card.sharedBy.userId,
@@ -582,7 +684,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       friend,
       txns: live,
       now: nowMs,
-      shares: shares.filter((s) => s.active && Date.parse(s.endsAt) > nowMs),
+      shares: shares.filter((s) => s.active && (!s.endsAt || Date.parse(s.endsAt) > nowMs)),
       otpFor: (id) => otps[id],
       net: (friendId) => netWith(live, me, friendId),
       totals: totals(live, me, friends.map((f) => f.id)),
@@ -600,6 +702,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
       acceptInvite,
       shareCard,
       stopSharing,
+      giveBackCard,
+      addSplit,
+      disputeTxn,
       requestOtp,
       shareOtp,
       declineOtp,
@@ -612,7 +717,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       clearAll,
     };
   }, [me, demo, online, syncError, friends, requests, friend, txns, shares, otps, nowMs, notifications, banner, dismissBanner, markAllRead,
-    requestFriend, searchPeople, acceptFriend, declineFriend, removeFriend, inviteLink, acceptInvite, shareCard, stopSharing,
+    requestFriend, searchPeople, acceptFriend, declineFriend, removeFriend, inviteLink, acceptInvite, shareCard, stopSharing, giveBackCard, addSplit, disputeTxn,
     requestOtp, shareOtp, declineOtp, reportResult, confirmCharge, settleUp, confirmRepayment, refresh, loadDemo, clearAll]);
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
