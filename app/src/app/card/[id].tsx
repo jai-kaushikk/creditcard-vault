@@ -58,6 +58,10 @@ export default function CardDetail() {
     await Clipboard.setStringAsync(`${formatCardNumber(card.number)}  ${card.expiry}`);
     notify('Copied', 'Card number and expiry are on the clipboard. Clear it after you paste.');
   };
+  // The form shows the full number, so it asks for the same unlock as Reveal.
+  const editIt = async () => {
+    if (await confirm('Edit card details')) router.push(`/card/edit/${card.id}`);
+  };
   const stop = async (s: OutgoingShare) => {
     const name = data.friend(s.friendId)?.name.split(' ')[0] ?? 'them';
     const ok = await confirmAction(`Stop sharing with ${name}?`, `${name} can’t ask for OTPs on ${card.nickname} any more, and the card is removed from their phone the next time it syncs.`, 'Stop sharing', true);
@@ -96,7 +100,16 @@ export default function CardDetail() {
 
   return (
     <Screen>
-      <TopBar back="Vault" right={<T variant="label" color="inkMuted">{NETWORK_LABEL[card.network]} · Credit</T>} />
+      <TopBar
+        back="Vault"
+        right={
+          card.source === 'own' ? (
+            <Button variant="glass" size="sm" icon="edit" label="Edit" onPress={editIt} />
+          ) : (
+            <T variant="label" color="inkMuted">{NETWORK_LABEL[card.network]} · Credit</T>
+          )
+        }
+      />
       <T variant="title" accessibilityRole="header">{card.nickname}</T>
       <View style={{ alignItems: 'center' }}>
         <CreditCardView {...card} revealed={revealed} tag={sharedNames.length ? `Shared with ${sharedNames.length > 2 ? `${sharedNames.length} friends` : sharedNames.join(' & ')}` : null} />

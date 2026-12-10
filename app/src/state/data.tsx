@@ -90,6 +90,8 @@ type Ctx = {
   /** Shares one card with one or more friends; sharing again with someone updates their terms. */
   shareCard: (card: Card, friends: Friend[], terms: ShareTerms) => Promise<void>;
   stopSharing: (shareId: string) => Promise<void>;
+  /** Sends a card's new details to every friend it's shared with (same share, same terms). */
+  updateSharedCopies: (card: Card) => Promise<void>;
   /** Removes a card someone shared with me, and tells them. */
   giveBackCard: (card: Card) => Promise<void>;
   /** An expense added straight onto friends: I paid and they owe their parts, or a friend paid and I owe mine. */
@@ -327,14 +329,20 @@ export function DataProvider({ children }: { children: ReactNode }) {
         } else if (m.kind === 'card_share') {
           const body = await open<CardSharePayload>(m.payload);
           if (!body) continue;
+          const had = vault.cards.find((c) => c.id === `shr_${body.shareId}`);
           await vault.upsert({
             ...body.card,
             id: `shr_${body.shareId}`,
             source: 'shared',
-            createdAt: m.sentAt,
+            createdAt: had?.createdAt ?? m.sentAt,
             sharedBy: { userId: m.from, name: body.fromName, shareId: body.shareId, limitMinor: body.limitMinor, endsAt: body.endsAt },
           });
-          arrived.push({ key: `share:${body.shareId}:${m.id}`, title: `${firstName(body.fromName)} shared ${body.card.nickname} with you`, body: `${body.limitMinor == null ? 'No limit per payment' : `Up to ${formatMoney(body.limitMinor)} a payment`}. They approve each one with an OTP.`, href: `/card/shr_${body.shareId}` });
+          const changed = had && (had.number !== body.card.number || had.expiry !== body.card.expiry || had.cvv !== body.card.cvv || had.holder !== body.card.holder);
+          if (!had) {
+            arrived.push({ key: `share:${body.shareId}:${m.id}`, title: `${firstName(body.fromName)} shared ${body.card.nickname} with you`, body: `${body.limitMinor == null ? 'No limit per payment' : `Up to ${formatMoney(body.limitMinor)} a payment`}. They approve each one with an OTP.`, href: `/card/shr_${body.shareId}` });
+          } else if (changed) {
+            arrived.push({ key: `share-upd:${body.shareId}:${m.id}`, title: `${firstName(body.fromName)} updated ${body.card.nickname}`, body: 'The card’s details changed. Use the new ones from now on.', href: `/card/shr_${body.shareId}` });
+          }
         } else if (m.kind === 'card_unshare') {
           const body = await open<{ shareId: string }>(m.payload);
           if (body) await vault.removeCard(`shr_${body.shareId}`);
@@ -418,6 +426,27 @@ export function DataProvider({ children }: { children: ReactNode }) {
     return { id: r.friend.id, name: displayName(r.friend), email: r.friend.email ?? '', photo: r.friend.photo, publicKey: '' };
   }, [needServer]);
 
+  /** The sealed copy of a card a friend receives; the CVV only if that share includes it. */
+  const sealedCopy = useCallback((card: Card, share: OutgoingShare, publicKey: string) => {
+    const payload: CardSharePayload = {
+      shareId: share.id,
+      fromName: user?.name ?? 'A friend',
+      card: {
+        nickname: card.nickname,
+        network: card.network,
+        number: card.number,
+        expiry: card.expiry,
+        cvv: share.includeCvv ? card.cvv : undefined,
+        holder: card.holder,
+        face: card.face,
+        cardRef: card.cardRef,
+      },
+      limitMinor: share.limitMinor,
+      endsAt: share.endsAt,
+    };
+    return seal(publicKey, payload);
+  }, [user]);
+
   const shareCard = useCallback<Ctx['shareCard']>(async (card, people, { limitMinor, days, includeCvv }) => {
     const endsAt = days ? new Date(Date.now() + days * 86_400_000).toISOString() : null;
     let next = shares;
@@ -437,23 +466,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
           active: true,
         };
         if (online) {
-          const payload: CardSharePayload = {
-            shareId: share.id,
-            fromName: user?.name ?? 'A friend',
-            card: {
-              nickname: card.nickname,
-              network: card.network,
-              number: card.number,
-              expiry: card.expiry,
-              cvv: includeCvv ? card.cvv : undefined,
-              holder: card.holder,
-              face: card.face,
-              cardRef: card.cardRef,
-            },
-            limitMinor,
-            endsAt,
-          };
-          await api.putShare({ id: share.id, friendId: f.id, cardRef: card.cardRef, limitMinor, expiresAt: endsAt, payload: seal(f.publicKey, payload) });
+          await api.putShare({ id: share.id, friendId: f.id, cardRef: card.cardRef, limitMinor, expiresAt: endsAt, payload: sealedCopy(card, share, f.publicKey) });
           share.registered = true;
         }
         next = [...next.filter((x) => x.id !== share.id), share];
@@ -461,7 +474,25 @@ export function DataProvider({ children }: { children: ReactNode }) {
     } finally {
       await saveShares(next);
     }
-  }, [online, user, shares, saveShares]);
+  }, [online, shares, saveShares, sealedCopy]);
+
+  const updateSharedCopies = useCallback(async (card: Card) => {
+    if (!online) return;
+    const live = shares.filter((s) => s.active && s.cardId === card.id && (!s.endsAt || Date.parse(s.endsAt) > Date.now()));
+    const failed: string[] = [];
+    for (const share of live) {
+      try {
+        const key = share.friendPublicKey ?? (await publicKeyOf(share.friendId));
+        await api.putShare({
+          id: share.id, friendId: share.friendId, cardRef: card.cardRef, limitMinor: share.limitMinor, expiresAt: share.endsAt,
+          payload: sealedCopy(card, share, key),
+        });
+      } catch {
+        failed.push(friend(share.friendId)?.name.split(' ')[0] ?? 'a friend');
+      }
+    }
+    if (failed.length) throw new Error(`couldn’t update ${failed.join(', ')}`);
+  }, [online, shares, publicKeyOf, sealedCopy, friend]);
 
   const stopSharing = useCallback(async (shareId: string) => {
     const s = shares.find((x) => x.id === shareId);
@@ -701,6 +732,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       inviteLink,
       acceptInvite,
       shareCard,
+      updateSharedCopies,
       stopSharing,
       giveBackCard,
       addSplit,
@@ -717,7 +749,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       clearAll,
     };
   }, [me, demo, online, syncError, friends, requests, friend, txns, shares, otps, nowMs, notifications, banner, dismissBanner, markAllRead,
-    requestFriend, searchPeople, acceptFriend, declineFriend, removeFriend, inviteLink, acceptInvite, shareCard, stopSharing, giveBackCard, addSplit, disputeTxn,
+    requestFriend, searchPeople, acceptFriend, declineFriend, removeFriend, inviteLink, acceptInvite, shareCard, updateSharedCopies, stopSharing, giveBackCard, addSplit, disputeTxn,
     requestOtp, shareOtp, declineOtp, reportResult, confirmCharge, settleUp, confirmRepayment, refresh, loadDemo, clearAll]);
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
